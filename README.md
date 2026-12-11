@@ -42,6 +42,9 @@ These workflows are modular components of a system to manage "deployments" when 
 3. deploy: Updates a deployment.
    - Triggered by publishing a release (`prerelease: false`), or workflow_dispatch.
    - Gets the docker tag either from the release name or a workflow_dispatch required parameter.
+4. licensed-copy: Copies a release to the licensed repository.
+   - Triggered by checking the box in the "Deploy vX to licensed repository" issue that docker opens. The caller needs an `issues: [edited]` trigger.
+   - Starts depot's copy-image workflow, which comments the outcome on the issue.
 
 ### Authentication
 

@@ -1,0 +1,81 @@
+# tag-version: v1
+# This workflow copies a release to the licensed repository when someone checks the box in its "Deploy vX to licensed
+# repository" issue, which docker.yaml opens. It hands the copy to depot's copy-image workflow, which comments the outcome on the
+# issue and unchecks the box if the copy failed. As such, it needs to have a trigger on issue edited. Something like this:
+#issues:
+#    types: [edited]
+
+name: Licensed Copy
+
+on:
+  workflow_call:
+
+jobs:
+  licensed-copy:
+    # Every issue edit in the calling repo gets here. Checking the title before starting a runner keeps the rest free.
+    if: >-
+      github.event_name == 'issues' && github.event.issue.state == 'open' &&
+      startsWith(github.event.issue.title, 'Deploy v') && endsWith(github.event.issue.title, ' to licensed repository')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    # Two quick edits could each find the box checked and copy twice. Each run reads the issue afresh, so running them one at a
+    # time is enough.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Copy if the box is checked
+        env:
+          # Edits made with github.token don't trigger workflows, so marking the box doesn't start another run.
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_PAT: ${{ secrets.WORKFLOW_PAT }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          set -euo pipefail
+          COPY_IMAGE_URL="https://github.com/IronCoreLabs/depot/actions/workflows/copy-image.yaml"
+          # The box's line ends in a marker recording what's been done with it: `<!-- licensed-copy -->` until it's first acted
+          # on, then `<!-- licensed-copy: dispatched -->`, or `<!-- licensed-copy: failed -->` once it's been unchecked after a
+          # failure. jq's `.` stops at line ends.
+          BOX_RE='- \[(?<box>[ xX])\] (?<text>.*)<!-- licensed-copy(?<state>(: [a-z]+)?) -->'
+          IMAGE_RE='<!-- licensed-source-image: ([^ ]+) -->'
+          # The issue body is editable by anyone who can write to this repo, and copy-image runs with registry credentials. Only a
+          # plain registry path and tag gets through.
+          IMAGE_OK_RE='^[a-z0-9.-]+(/[a-z0-9._-]+)+:[A-Za-z0-9._-]+$'
+
+          # From the API rather than the event, which can predate the marker an earlier run wrote.
+          gh issue view "${ISSUE_URL}" --json body > "${RUNNER_TEMP}/issue.json"
+          REQUESTED="$(jq -r --arg re "${BOX_RE}" \
+            '[.body | capture($re)] | first | . != null and .box != " " and .state != ": dispatched"' "${RUNNER_TEMP}/issue.json")"
+          if [ "${REQUESTED}" != true ] ; then
+            echo "The copy box isn't checked, or its copy was already started."
+            exit 0
+          fi
+
+          # Rewrites the checkbox line with the given box ("x" or " ") and marker state.
+          set_box() {
+            jq -j --arg re "${BOX_RE}" --arg box "$1" --arg state "$2" \
+              '.body | sub($re; "- [\($box)] \(.text)<!-- licensed-copy\($state) -->")' "${RUNNER_TEMP}/issue.json" \
+              > "${RUNNER_TEMP}/body.md"
+            gh issue edit "${ISSUE_URL}" --body-file "${RUNNER_TEMP}/body.md"
+          }
+
+          IMAGE=""
+          if [[ "$(jq -r .body "${RUNNER_TEMP}/issue.json")" =~ ${IMAGE_RE} ]] ; then
+            IMAGE="${BASH_REMATCH[1]}"
+          fi
+          if ! [[ "${IMAGE}" =~ ${IMAGE_OK_RE} ]] ; then
+            set_box " " ": failed"
+            gh issue comment "${ISSUE_URL}" --body "Nothing was copied: this issue doesn't name its image in a form automation will use. Run [copy-image](${COPY_IMAGE_URL}) by hand."
+            exit 1
+          fi
+
+          echo "Starting copy-image for ${IMAGE}."
+          if ! GH_TOKEN="${WORKFLOW_PAT}" gh workflow run copy-image.yaml -R IronCoreLabs/depot \
+              -f source_image="${IMAGE}" -f issue_url="${ISSUE_URL}" ; then
+            set_box " " ": failed"
+            gh issue comment "${ISSUE_URL}" --body "Couldn't start [copy-image](${COPY_IMAGE_URL}) for \`${IMAGE}\`, see ${RUN_URL}. Check the box again to retry."
+            exit 1
+          fi
+          set_box x ": dispatched"

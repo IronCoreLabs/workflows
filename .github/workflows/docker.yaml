@@ -474,15 +474,47 @@ jobs:
       - name: Create issue
         uses: actions/github-script@v9
         if: steps.check.outputs.match == 'true'
+        env:
+          # licensed-copy.yaml reads this back out of the issue body, so a checked box knows what to copy.
+          SOURCE_IMAGE: "${{ inputs.image_name }}:${{ needs.image.outputs.longtag }}"
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+            const { owner, repo } = context.repo;
+            const { data: created } = await github.rest.issues.create({
+              owner,
+              repo,
               title: "Deploy v${{ needs.image.outputs.longtag }} to licensed repository",
               body: "This issue serves as a reminder to deploy v${{ needs.image.outputs.longtag }} to the licensed repository. " +
-              "Use https://github.com/IronCoreLabs/depot/actions/workflows/copy-image.yaml to deploy the image, then update " +
+              "Check the box below to have https://github.com/IronCoreLabs/depot/actions/workflows/copy-image.yaml deploy the " +
+              "image, or run that workflow yourself. Then update " +
               "the respective changelog in https://drive.google.com/drive/folders/1y6mge2TtxRscXFbjQZKWtv1S6D0Gqtot. \n\n" +
-              "If we plan to skip this release, please close this issue."
-            })
+              "If we plan to skip this release, please close this issue.\n\n" +
+              // licensed-copy.yaml finds the box by its trailing marker, and rewrites the marker as it acts.
+              `- [ ] Copy \`${process.env.SOURCE_IMAGE}\` to the licensed repository <!-- licensed-copy -->\n\n` +
+              `<!-- licensed-source-image: ${process.env.SOURCE_IMAGE} -->`
+            });
+
+            // Closes this repo's other open licensed-deploy issues, which the newest release supersedes, unless their copy box
+            // was ever checked. Newest by version, then by issue number for a release built twice.
+            const versionOf = issue => /^Deploy v(\S+) to licensed repository$/.exec(issue.title)?.[1];
+            const open = (await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: "open", per_page: 100 }))
+              .filter(issue => !issue.pull_request && versionOf(issue));
+            const compare = (a, b) =>
+              versionOf(a).localeCompare(versionOf(b), undefined, { numeric: true }) || a.number - b.number;
+            const newest = open.reduce((a, b) => (compare(a, b) >= 0 ? a : b), created);
+            for (const issue of open) {
+              // The same box and marker licensed-copy.yaml reads. Untouched means no box, or one unchecked and never acted on.
+              const box = /- \[([ xX])\] .*<!-- licensed-copy(: [a-z]+)? -->/.exec(issue.body ?? "");
+              const untouched = !box || (box[1] === " " && !box[2]);
+              if (issue.number === newest.number || !untouched) {
+                continue;
+              }
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: `Superseded by #${newest.number}, for v${versionOf(newest)}. Nobody had asked to copy this one.`
+              });
+              await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: "closed", state_reason: "not_planned" });
+            }
