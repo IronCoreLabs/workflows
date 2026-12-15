@@ -84,6 +84,8 @@ To set one up, you must already be an owner of a crate that has been published a
 
 The workflow filename is the caller's, not `rust-release.yaml`. crates.io identifies the publisher from the OIDC claims of the workflow run that GitHub started, which name the consuming repo and its entry workflow; this repo doesn't appear in the config at all. Repos publishing several crates need one config per crate, all naming the same workflow.
 
+`cargo_command_publish_args` goes after both `cargo package` and `cargo publish`. A workspace that publishes only some of its members needs it: a bare `cargo package` packages the others too, `publish = false` or not, and fails on a path dependency with no version. `--package my-crate` limits the release to that crate.
+
 Two constraints come from crates.io: it rejects the `pull_request_target` and `workflow_run` triggers, and a caller that sets a `permissions` block on the job calling `rust-release.yaml` has to include `id-token: write`, since a called workflow can't hold permissions its caller didn't grant.
 
 Running `rust-release.yaml` with `dry_run: true` also does the token exchange, so a dry run checks the crates.io config rather than just the packaging. The rehearsal has to come from the registered workflow file, so callers expose it as a dispatch input rather than as a separate workflow:
