@@ -12,6 +12,11 @@ on:
         type: boolean
         required: false
         default: false
+      cargo_command_publish_args:
+        description: 'A string of args to put after the `cargo package` and `cargo publish` commands, ex "--package my-crate".'
+        type: string
+        required: false
+        default: ""
 
 jobs:
   cargo-release:
@@ -21,7 +26,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - run: cargo package
+      - run: cargo package ${{ inputs.cargo_command_publish_args }}
       # The token request intermittently gets an empty-bodied 429 from crates.io's edge, keyed on the
       # runner's shared egress IP. The action sends one request and never retries, so the attempts
       # are spelled out here; a `uses:` step can't be looped. Each one re-fetches its own OIDC token.
@@ -49,12 +54,12 @@ jobs:
         if: inputs.dry_run
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || steps.auth2.outputs.token || steps.auth3.outputs.token }}
-        run: cargo publish --dry-run
+        run: cargo publish --dry-run ${{ inputs.cargo_command_publish_args }}
       - name: Publish!
         if: ${{ !inputs.dry_run }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || steps.auth2.outputs.token || steps.auth3.outputs.token }}
-        run: cargo publish
+        run: cargo publish ${{ inputs.cargo_command_publish_args }}
       - name: Mark GitHub release as not prerelease
         if: ${{ !inputs.dry_run && github.event.release != null }}
         env:
