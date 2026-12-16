@@ -154,9 +154,14 @@ jobs:
               ;;
           esac
           AUTHOR="${{ steps.software-pr.outputs.author }}"
-          if [ -n "$AUTHOR" ] && [ "$AUTHOR" != "app/dependabot" ]; then
-            ASSIGNEE="--assignee $AUTHOR --reviewer $AUTHOR"
-          fi
+          # GitHub Apps (app/dependabot, app/renovate) can't be assignees or reviewers.
+          case "$AUTHOR" in
+            "" | app/*)
+              ;;
+            *)
+              ASSIGNEE="--assignee $AUTHOR --reviewer $AUTHOR"
+              ;;
+          esac
           gh pr create --fill $ASSIGNEE $LABELS
           PR=$(gh pr view --json number --jq .number)
           echo "pr=$PR" >> "$GITHUB_OUTPUT"
